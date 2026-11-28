@@ -206,3 +206,132 @@ async function doSearch(q){
 function row(t,i,kind){
   const on=queue[idx]&&queue[idx].id===t.id;
   let act='';
+  if(kind==='lib')act='<button class="ib" data-a="del" data-i="'+i+'">✕</button>';
+  else if(t.dl)act='<button class="ib" data-a="dl" data-i="'+i+'">'+(busy.has(t.id)?'…':saved.has(t.id)?'✓':'↓')+'</button>';
+  const sub=(t.artist||'')+(t.src?' · '+t.src:'');
+  return '<div class="row'+(on?' on':'')+'" data-a="open" data-i="'+i+'">'
+    +'<img class="cv" src="'+esc(coverSrc(t))+'" alt="" onerror="this.style.visibility=\'hidden\'">'
+    +'<div class="meta"><div class="tt">'+esc(t.title)+'</div><div class="ar">'+esc(sub)+'</div></div>'+act+'</div>';
+}
+function renderSearch(){
+  if(!searchList)return;
+  const note=searchNote?'<div class="note">'+esc(searchNote)+'</div>':'';
+  const body=searchList.length?searchList.map((t,i)=>row(t,i,'track')).join(''):'<p class="hint">Nimic găsit.</p>';
+  $('#results').innerHTML=note+body;
+}
+function drawLib(){
+  $('#libcount').textContent=libList.length+' piese offline';
+  $('#lib').innerHTML=libList.length?libList.map((t,i)=>row(t,i,'lib')).join(''):'<p class="hint">Nimic descărcat încă. Descarcă din Caută sau adaugă fișiere de pe telefon.</p>';
+}
+async function loadLib(){
+  await refreshSaved();
+  libList=[...saved.values()].sort((a,b)=>b.added-a.added);
+  drawLib();
+}
+function refreshLists(){if(view==='search')renderSearch();else if(view==='lib')drawLib()}
+
+/* ---------- descărcare / ștergere ---------- */
+async function download(t){
+  if(busy.has(t.id))return;
+  if(saved.has(t.id)){toast('Deja descărcată');return}
+  if(!t.dl){toast('Descărcarea nu e permisă');return}
+  busy.add(t.id);renderSearch();
+  try{
+    const blob=await getBlob(t.dl);
+    let coverBlob=null;
+    try{if(t.cover)coverBlob=await getBlob(t.cover)}catch(_){}
+    await dbPut({id:t.id,src:t.src||'',title:t.title,artist:t.artist||'',cover:t.cover||'',coverBlob,blob,added:Date.now()});
+    await refreshSaved();
+    toast('Descărcat: '+t.title);
+  }catch(e){toast('Descărcarea a eșuat')}
+  busy.delete(t.id);renderSearch();
+}
+async function delTrack(t){
+  await dbDel(t.id);
+  if(covers.has(t.id)){URL.revokeObjectURL(covers.get(t.id));covers.delete(t.id)}
+  await loadLib();
+}
+
+/* ---------- player ---------- */
+function playList(list,i){queue=list.slice();idx=i;loadCur()}
+function loadCur(){
+  const t=queue[idx];if(!t)return;
+  if(curURL){URL.revokeObjectURL(curURL);curURL=null}
+  const s=saved.get(t.id)||(t.blob?t:null);
+  if(s&&s.blob){curURL=URL.createObjectURL(s.blob);audio.src=curURL}
+  else audio.src=t.url;
+  audio.play().catch(()=>{});
+  showPlayer(t);refreshLists();
+}
+function showPlayer(t){
+  $('#player').hidden=false;
+  $('#pt').textContent=t.title;
+  $('#pa').textContent=t.artist||'';
+  const c=coverSrc(t);$('#pc').src=c;$('#pc').style.visibility=c?'visible':'hidden';
+  if('mediaSession' in navigator){
+    navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist||'',artwork:/^http/.test(c)?[{src:c}]:[]});
+  }
+}
+function next(){if(!queue.length)return;idx=(idx+1)%queue.length;loadCur()}
+function prev(){if(!queue.length)return;if(audio.currentTime>3){audio.currentTime=0;return}idx=(idx-1+queue.length)%queue.length;loadCur()}
+$('#next').onclick=next;$('#prev').onclick=prev;
+$('#pp').onclick=()=>{if(!audio.src)return;audio.paused?audio.play():audio.pause()};
+audio.onplay=()=>{$('#pp').textContent='⏸'};
+audio.onpause=()=>{$('#pp').textContent='▶'};
+audio.onended=next;
+audio.onerror=()=>{if(audio.src)toast('Nu pot reda piesa')};
+audio.ontimeupdate=()=>{
+  if(!seeking&&audio.duration)$('#sk').value=audio.currentTime/audio.duration*1000;
+  $('#tc').textContent=fmt(audio.currentTime);$('#td').textContent=fmt(audio.duration);
+};
+$('#sk').oninput=()=>{seeking=true;if(audio.duration)$('#tc').textContent=fmt($('#sk').value/1000*audio.duration)};
+$('#sk').onchange=()=>{if(audio.duration)audio.currentTime=$('#sk').value/1000*audio.duration;seeking=false};
+if('mediaSession' in navigator){
+  const m=navigator.mediaSession;
+  m.setActionHandler('play',()=>audio.play());
+  m.setActionHandler('pause',()=>audio.pause());
+  m.setActionHandler('previoustrack',prev);
+  m.setActionHandler('nexttrack',next);
+}
+
+/* ---------- evenimente UI ---------- */
+$('#results').addEventListener('click',e=>{
+  const b=e.target.closest('[data-a]');if(!b)return;
+  const i=+b.dataset.i,t=searchList&&searchList[i];if(!t)return;
+  if(b.dataset.a==='dl')download(t);
+  else playList(searchList,i);
+});
+$('#lib').addEventListener('click',e=>{
+  const b=e.target.closest('[data-a]');if(!b)return;
+  const i=+b.dataset.i,t=libList[i];if(!t)return;
+  if(b.dataset.a==='del'){if(confirm('Ștergi „'+t.title+'” de pe telefon?'))delTrack(t)}
+  else playList(libList,i);
+});
+$('#sf').onsubmit=e=>{e.preventDefault();const q=$('#q').value.trim();if(q)doSearch(q);$('#q').blur()};
+function setView(v){
+  view=v;
+  ['search','lib','set'].forEach(k=>{$('#v-'+k).hidden=k!==v});
+  $$('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+  if(v==='lib')loadLib();
+}
+$$('nav button').forEach(b=>b.onclick=()=>setView(b.dataset.v));
+$('#file').onchange=async e=>{
+  const files=[...e.target.files];let n=0;
+  for(const f of files){
+    await dbPut({id:'local:'+f.name+':'+f.size,src:'',title:f.name.replace(/\.[^.]+$/,''),artist:'Pe telefon',cover:'',blob:f,added:Date.now()});
+    n++;
+  }
+  e.target.value='';
+  if(n)toast('Adăugate: '+n);
+  loadLib();
+};
+$('#jm').value=localStorage.getItem('fl_jamendo')||'';
+$('#jmsave').onclick=()=>{localStorage.setItem('fl_jamendo',$('#jm').value.trim());toast('Salvat')};
+function net(){$('#offline').hidden=navigator.onLine}
+addEventListener('online',net);addEventListener('offline',net);net();
+
+refreshSaved().then(()=>{if(!navigator.onLine)setView('lib')});
+})();
+</script>
+</body>
+</html>
