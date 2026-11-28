@@ -22,6 +22,21 @@ jobs:
 
       - run: npm install
       - run: npx cap add android
+
+      - name: Make app icon (music note)
+        run: |
+          sudo apt-get install -y librsvg2-bin
+          mkdir -p assets
+          NOTE='<g fill="#d97757"><ellipse cx="360" cy="730" rx="95" ry="72" transform="rotate(-20 360 730)"/><ellipse cx="660" cy="670" rx="95" ry="72" transform="rotate(-20 660 670)"/><rect x="415" y="320" width="38" height="385"/><rect x="715" y="255" width="38" height="385"/><polygon points="415,305 753,240 753,344 415,409"/></g>'
+          HEAD='<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
+          echo "$HEAD<rect width=\"1024\" height=\"1024\" fill=\"#262624\"/></svg>" > assets/icon-background.svg
+          echo "$HEAD<g transform=\"translate(512 512) scale(0.62) translate(-512 -520)\">$NOTE</g></svg>" > assets/icon-foreground.svg
+          echo "$HEAD<rect width=\"1024\" height=\"1024\" fill=\"#262624\"/><g transform=\"translate(512 512) scale(0.85) translate(-512 -520)\">$NOTE</g></svg>" > assets/icon-only.svg
+          for n in icon-background icon-foreground icon-only; do
+            rsvg-convert -w 1024 -h 1024 assets/$n.svg -o assets/$n.png
+          done
+          npx --yes @capacitor/assets@3 generate --android
+
       - run: npx cap sync android
 
       - name: Build debug APK
