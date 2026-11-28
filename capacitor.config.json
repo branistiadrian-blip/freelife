@@ -1,0 +1,8 @@
+{
+  "appId": "com.freelife.app",
+  "appName": "FreeLife",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
