@@ -64,42 +64,77 @@ async function getBlob(url){
   }
 }
 
+async function getJSON(url){
+  try{
+    const r=await fetch(url);
+    if(!r.ok)throw new Error('http');
+    return await r.json();
+  }catch(e){
+    const H=window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp;
+    if(!H)throw e;
+    const r=await H.get({url});
+    if(r.status>=300)throw new Error('http');
+    return typeof r.data==='string'?JSON.parse(r.data):r.data;
+  }
+}
+const https=u=>String(u||'').replace(/^http:\/\//i,'https://');
+
 /* ---------- surse ---------- */
 async function jamendo(q){
   const id=localStorage.getItem('fl_jamendo');
   if(!id)return[];
   const p=new URLSearchParams({client_id:id,format:'json',limit:'30',search:q,audioformat:'mp32',include:'musicinfo'});
-  const r=await fetch('https://api.jamendo.com/v3.0/tracks/?'+p);
-  if(!r.ok)throw new Error('http');
-  const j=await r.json();
+  const j=await getJSON('https://api.jamendo.com/v3.0/tracks/?'+p);
   return(j.results||[]).map(t=>({id:'jm:'+t.id,src:'Jamendo',title:t.name,artist:t.artist_name,cover:t.image,url:t.audio,dl:t.audiodownload_allowed?t.audiodownload:null}));
 }
 async function audius(q){
   const p=new URLSearchParams({query:q,limit:'30',app_name:APP});
-  const r=await fetch('https://api.audius.co/v1/tracks/search?'+p);
-  if(!r.ok)throw new Error('http');
-  const j=await r.json();
+  const j=await getJSON('https://api.audius.co/v1/tracks/search?'+p);
   return(j.data||[]).filter(t=>t.is_streamable!==false).map(t=>{
     const a=t.artwork||{};
     return{id:'au:'+t.id,src:'Audius',title:t.title,artist:(t.user&&t.user.name)||'',cover:a['480x480']||a['150x150']||'',url:'https://api.audius.co/v1/tracks/'+encodeURIComponent(t.id)+'/stream?app_name='+APP,dl:null};
   });
 }
-function mix(a,b){
-  const o=[],n=Math.max(a.length,b.length);
-  for(let i=0;i<n;i++){if(a[i])o.push(a[i]);if(b[i])o.push(b[i])}
-  return o;
+async function openverse(q){
+  const p=new URLSearchParams({q,page_size:'20'});
+  const j=await getJSON('https://api.openverse.org/v1/audio/?'+p);
+  return(j.results||[]).filter(t=>t&&t.url).map(t=>({
+    id:'ov:'+t.id,src:'Openverse',title:t.title||'Fără titlu',artist:t.creator||'',
+    cover:t.thumbnail?https(t.thumbnail):'',url:https(t.url),dl:https(t.url)
+  }));
+}
+async function ccmixter(q){
+  const p=new URLSearchParams({search:q,search_type:'any',f:'json',limit:'20'});
+  const j=await getJSON('https://ccmixter.org/api/query?'+p);
+  const list=Array.isArray(j)?j:[];
+  const out=[];
+  for(const t of list){
+    const files=t.files||[];
+    const f=files.find(x=>/mp3/i.test((x.file_format_info&&x.file_format_info['default-ext'])||x.file_name||''))||files[0];
+    const u=f&&(f.download_url||f.url);
+    if(!u)continue;
+    out.push({id:'cc:'+(t.upload_id||u),src:'ccMixter',title:t.upload_name||'Fără titlu',artist:t.user_name||'',cover:'',url:https(u),dl:https(u)});
+  }
+  return out;
+}
+function mixAll(lists){
+  const o=[],n=Math.max(0,...lists.map(l=>l.length));
+  for(let i=0;i<n;i++)for(const l of lists)if(l[i])o.push(l[i]);
+  const seen=new Set();
+  return o.filter(t=>seen.has(t.id)?false:(seen.add(t.id),true));
 }
 async function doSearch(q){
   $('#results').innerHTML='<p class="hint">Se caută…</p>';
   const hasKey=!!localStorage.getItem('fl_jamendo');
-  const [j,a]=await Promise.allSettled([jamendo(q),audius(q)]);
-  const jl=j.status==='fulfilled'?j.value:[];
-  const al=a.status==='fulfilled'?a.value:[];
-  searchList=mix(jl,al);
+  const srcs=[['Jamendo',jamendo],['Audius',audius],['Openverse',openverse],['ccMixter',ccmixter]];
+  const res=await Promise.allSettled(srcs.map(x=>x[1](q)));
+  const lists=res.map(r=>r.status==='fulfilled'?r.value:[]);
+  searchList=mixAll(lists);
   const notes=[];
   if(!hasKey)notes.push('Adaugă Client ID Jamendo în Setări ca să apară și piesele din Jamendo.');
-  else if(j.status==='rejected')notes.push('Jamendo nu a răspuns.');
-  if(a.status==='rejected')notes.push('Audius nu a răspuns.');
+  res.forEach((r,k)=>{
+    if(r.status==='rejected'&&(srcs[k][0]!=='Jamendo'||hasKey))notes.push(srcs[k][0]+' nu a răspuns.');
+  });
   searchNote=notes.join(' ');
   renderSearch();
 }
